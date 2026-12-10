@@ -28,6 +28,16 @@ export function isHomeUrl(url) {
 }
 
 /**
+ * The home tab a window keeps and the extra ones to let go. A pinned one wins, the leftmost: browsers that
+ * share pinned tabs between windows (Helium) keep them in the same order everywhere, so every window keeps
+ * the same one.
+ */
+export function homeTabsOf(tabs) {
+  const homes = tabs.filter((t) => isHomeUrl(t.pendingUrl || t.url)).sort((a, b) => b.pinned - a.pinned || a.index - b.index);
+  return { keep: homes[0] ?? null, extras: homes.slice(1) };
+}
+
+/**
  * Tabs that are not part of the window's workspace: the home tab, pinned tabs when the user keeps
  * them across workspaces, and kept-alive tabs of other workspaces parked here (`parked`: tabId -> entry).
  * They are never saved, restored or swapped out with the window's workspace.

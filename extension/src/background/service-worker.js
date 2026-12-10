@@ -9,6 +9,7 @@ import { handleMenuClick, scheduleMenuRebuild, syncKeepAliveMenu } from './menus
 import { PARKED_ALARM, expireParked, forgetTab, noteParkedPage, noteQuiet, recognizeParkedGroups, replaceTab } from './keep-alive.js';
 import { maybeSuggestPin, pinTab } from './pin-suggest.js';
 import { KEEP_ALIVE_KEY, MSG, POPUP_INTENT_KEY, STATE_KEY } from '../shared/constants.js';
+import { isHomeUrl } from '../shared/model.js';
 
 // ---------------------------------------------------------------------------
 // Messaging: UI -> service worker
@@ -119,6 +120,22 @@ chrome.windows.onCreated.addListener((win) => {
       ensureHomeTab(win.id);
     }, delay);
   }
+});
+
+// Helium shares pinned tabs between windows: a home tab let go in one window comes unpinned in the others,
+// where it would stay as a stray tab next to the window's own home tab.
+const homeChecks = new Map();
+chrome.tabs.onUpdated.addListener((_id, info, tab) => {
+  if (info.pinned !== false || !isHomeUrl(tab.pendingUrl || tab.url)) return;
+  clearTimeout(homeChecks.get(tab.windowId));
+  homeChecks.set(
+    tab.windowId,
+    setTimeout(async () => {
+      homeChecks.delete(tab.windowId);
+      if (isBusy(tab.windowId) || !(await getState()).settings.homeTab) return;
+      ensureHomeTab(tab.windowId);
+    }, 300),
+  );
 });
 
 // ---------------------------------------------------------------------------

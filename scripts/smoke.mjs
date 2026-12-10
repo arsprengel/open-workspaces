@@ -830,6 +830,50 @@ function closeTabsCheck(dash) {
 }
 
 /**
+ * Extra home tabs go for good. Helium shares pinned tabs between windows and brings back a pinned tab that
+ * closes, so an extra home tab is unpinned before it closes (that takes it out of Helium's pinned tabs). One
+ * that ends up unpinned next to the window's pinned home tab is closed too, and a sleeping home tab loads.
+ */
+function homeDuplicatesCheck(dash) {
+  return dash.eval(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const home = chrome.runtime.getURL('src/home/home.html');
+    const isHome = (t) => (t.pendingUrl || t.url).startsWith(home);
+    const w = await chrome.windows.create({ url: ['https://example.com/?dup1', 'https://example.com/?dup2'], focused: false });
+    // Past the new window's own home tab passes, so they don't tidy up for the code under test.
+    await sleep(4500);
+    const [kept] = (await chrome.tabs.query({ windowId: w.id })).filter(isHome);
+    await chrome.tabs.update(w.tabs[0].id, { active: true });
+    await chrome.tabs.discard(kept.id).catch(() => {});
+    const extras = [];
+    for (const pinned of [true, true, false]) extras.push((await chrome.tabs.create({ windowId: w.id, url: home, pinned, active: false })).id);
+    await sleep(800);
+    // Chromium itself reports a closing pinned tab as unpinned, so watch what the extension asks for instead.
+    const seen = [];
+    const { update, remove } = chrome.tabs;
+    chrome.tabs.update = (id, props) => (extras.includes(id) && props.pinned === false && seen.push(id + ':unpin'), update(id, props));
+    chrome.tabs.remove = (id) => (extras.includes(id) && seen.push(id + ':close'), remove(id));
+    const { ensureHomeTab } = await import('/src/background/tabs.js');
+    await ensureHomeTab(w.id).finally(() => Object.assign(chrome.tabs, { update, remove }));
+    await sleep(800);
+    const homes = (await chrome.tabs.query({ windowId: w.id })).filter(isHome);
+    const unpinnedFirst = extras.slice(0, 2).every((id) => seen.indexOf(id + ':unpin') >= 0 && seen.indexOf(id + ':unpin') < seen.indexOf(id + ':close'));
+    const one = homes.length === 1 && homes[0].id === kept.id && homes[0].pinned && homes[0].index === 0 && !homes[0].discarded;
+
+    const stray = (await chrome.tabs.create({ windowId: w.id, url: home, pinned: true, active: false })).id;
+    await sleep(800);
+    await chrome.tabs.update(stray, { pinned: false });
+    await sleep(1500);
+    const after = (await chrome.tabs.query({ windowId: w.id })).filter(isHome);
+    await chrome.windows.remove(w.id).catch(() => {});
+    return [
+      { name: 'extra home tabs are unpinned, then closed, and the pinned one stays at the left, awake', ok: one && unpinnedFirst, detail: JSON.stringify({ seen, homes: homes.map((t) => ({ id: t.id, pinned: t.pinned, index: t.index, discarded: t.discarded })), kept: kept.id }) },
+      { name: 'a home tab left unpinned next to the pinned one closes', ok: after.length === 1 && after[0].id === kept.id, detail: JSON.stringify(after.map((t) => ({ id: t.id, pinned: t.pinned }))) },
+    ];
+  })()`);
+}
+
+/**
  * A tab playing sound (a video, a call) keeps playing through a switch, even with tabs left behind set to
  * close right away: it waits in the workspace's group and comes back in place without a reload.
  */
@@ -1598,6 +1642,7 @@ async function main() {
     checks.push(...(await parkedGroupNameCheck(pages.dashboard)));
     checks.push(...(await rapidSwitchCheck(pages.dashboard)));
     checks.push(...(await closeTabsCheck(pages.dashboard)));
+    checks.push(...(await homeDuplicatesCheck(pages.dashboard)));
     checks.push(...(await soundCheck(port, pages.dashboard)));
     checks.push(...(await playingElsewhereCheck(port, pages.dashboard)));
     checks.push(...(await markedReloadCheck(pages.dashboard)));

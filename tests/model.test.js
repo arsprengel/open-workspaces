@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyImport, buildExport, cleanImage, emptyState, isExcluded, isHomeUrl, isNewTabUrl, isWindowFixture, keepAliveMatches,
+  applyImport, buildExport, cleanImage, emptyState, homeTabsOf, isExcluded, isHomeUrl, isNewTabUrl, isWindowFixture, keepAliveMatches,
   makeWorkspace, matchWindows, nearestGroupColor, normalizeState, overlapScore, pairParked, parseExclusions, pinSuggestionFor, realTabCount,
   recognizeParked, reparkEntries, search, dueParked,
   serializeGroup, serializeTab, suggestedSite,
@@ -129,6 +129,22 @@ test('window fixtures: the home tab always, pinned tabs only when they are kept 
   assert.equal(isWindowFixture(gmail, false), false);
   assert.equal(isWindowFixture(page, true), false);
   assert.equal(isWindowFixture({ url: '', pendingUrl: HOME }, false), true, 'pending URL counts');
+});
+
+test('homeTabsOf keeps one home tab per window, a pinned one first, and lets the rest go', () => {
+  const tabs = [
+    { id: 1, index: 3, url: HOME, pinned: false },
+    { id: 2, index: 0, url: 'https://mail.google.com/', pinned: true },
+    { id: 3, index: 2, url: HOME, pinned: true, status: 'unloaded' },
+    { id: 4, index: 1, url: HOME, pinned: true },
+    { id: 5, index: 4, url: '', pendingUrl: HOME, pinned: false },
+    { id: 6, index: 5, url: 'https://example.com/', pinned: false },
+  ];
+  const { keep, extras } = homeTabsOf(tabs);
+  assert.equal(keep.id, 4, 'the leftmost pinned one: browsers that share pinned tabs between windows keep the same one everywhere');
+  assert.deepEqual(extras.map((t) => t.id), [3, 1, 5]);
+  assert.equal(homeTabsOf([{ id: 7, index: 2, url: HOME, pinned: false }]).keep.id, 7, 'an unpinned one is kept when there is no pinned one');
+  assert.deepEqual(homeTabsOf([{ id: 8, index: 0, url: 'https://a.com/' }]), { keep: null, extras: [] });
 });
 
 test('saved tabs never keep the home tab', () => {

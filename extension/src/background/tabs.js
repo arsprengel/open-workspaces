@@ -2,7 +2,7 @@
 // workspace's tabs into a window.
 
 import { getState, mutate, workspaceForWindow } from './store.js';
-import { isHomeUrl, isNewTabUrl, isWindowFixture, normalizeUrl, pairParked, serializeGroup, serializeTab } from '../shared/model.js';
+import { homeTabsOf, isHomeUrl, isNewTabUrl, isWindowFixture, normalizeUrl, pairParked, serializeGroup, serializeTab } from '../shared/model.js';
 import { getMarks, getParked, markTabs, takeParked, unparkTab } from './keep-alive.js';
 import { HOME_PAGE } from '../shared/constants.js';
 
@@ -214,11 +214,6 @@ export const homeUrl = () => chrome.runtime.getURL(HOME_PAGE);
 const isOwnHome = (tab) => (tab.pendingUrl || tab.url || '').startsWith(homeUrl());
 
 /**
- * Makes sure `windowId` has exactly one home tab, pinned at the far left, and returns its id. `refresh` is
- * for a workspace switch: the browser may have frozen the home tab in the background, and a frozen page
- * can't change its icon. `activate` brings it to the front.
- */
-/**
  * Closes tabs one by one. Closing a list stops at the first tab that's already gone (a login page that
  * closed itself, say) and leaves the rest open, where they'd be saved into the next workspace.
  */
@@ -226,6 +221,21 @@ export async function closeTabs(ids) {
   await Promise.all(ids.map((id) => chrome.tabs.remove(id).catch(() => {})));
 }
 
+/**
+ * Closes home tabs for good. Helium shares pinned tabs between windows and puts back a pinned tab that
+ * closes, asleep, so each extra home tab came back on every switch and on every window. Unpinned first, it
+ * leaves Helium's pinned tabs and closes like any tab.
+ */
+async function letGoHomeTabs(tabs) {
+  await Promise.all(tabs.filter((t) => t.pinned).map((t) => chrome.tabs.update(t.id, { pinned: false }).catch(() => {})));
+  await closeTabs(tabs.map((t) => t.id));
+}
+
+/**
+ * Makes sure `windowId` has exactly one home tab, pinned at the far left, and returns its id. `refresh` is
+ * for a workspace switch: the browser may have frozen the home tab in the background, and a frozen page
+ * can't change its icon. `activate` brings it to the front.
+ */
 export async function ensureHomeTab(windowId, { refresh = false, activate = false } = {}) {
   let tabs;
   try {
@@ -233,8 +243,8 @@ export async function ensureHomeTab(windowId, { refresh = false, activate = fals
   } catch {
     return null; // window is gone
   }
-  const [home, ...extra] = tabs.filter(isOwnHome);
-  if (extra.length) await closeTabs(extra.map((t) => t.id));
+  const { keep: home, extras } = homeTabsOf(tabs.filter(isOwnHome));
+  if (extras.length) await letGoHomeTabs(extras);
   try {
     if (!home) {
       return (await chrome.tabs.create({ windowId, url: homeUrl(), pinned: true, index: 0, active: activate })).id;
@@ -243,7 +253,7 @@ export async function ensureHomeTab(windowId, { refresh = false, activate = fals
     if (home.index !== 0) await chrome.tabs.move(home.id, { index: 0 });
     // Its icon shows the window's workspace; a discarded or frozen tab would keep the old one until clicked.
     // Browsers before Chrome 132 don't say whether a tab is frozen, so there any background home tab reloads.
-    if (home.discarded || (refresh && !home.active && home.frozen !== false)) await chrome.tabs.reload(home.id);
+    if (home.discarded || home.status === 'unloaded' || (refresh && !home.active && home.frozen !== false)) await chrome.tabs.reload(home.id);
     if (activate && !home.active) await chrome.tabs.update(home.id, { active: true });
     return home.id;
   } catch (err) {
@@ -266,7 +276,7 @@ export async function syncHomeTabs(enabled) {
     const own = tabs.filter((t) => t.windowId === win.id);
     if (own.length && own.every(isOwnHome)) await chrome.tabs.create({ windowId: win.id, active: true }).catch(() => {});
   }
-  if (homes.length) await closeTabs(homes.map((t) => t.id));
+  if (homes.length) await letGoHomeTabs(homes);
 }
 
 export async function lastFocusedNormalWindow() {
